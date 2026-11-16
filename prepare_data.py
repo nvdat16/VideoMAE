@@ -66,10 +66,46 @@ def extract_videos(archive, destination):
     return destination
 
 
-def prepare_dataset(data_dir, work_dir, videos_dir=None, seed=42):
+ANNOTATION_FILES = ('Diving48_vocab.json', 'Diving48_V2_train.json', 'Diving48_V2_test.json')
+ARCHIVE_EXTS = ('.tar.gz', '.tgz')
+
+
+def download_from_hf(repo_id, download_dir, revision=None, subfolder='', videos='Diving48_rgb.tar.gz',
+                     need_videos=True):
+    """Fetch annotations and videos from a Hugging Face dataset repo (resumable, skips finished files).
+
+    Paths are relative to `subfolder` in the repo. `videos` is a .tar.gz archive or a folder of videos.
+    Private repos read the token from HF_TOKEN or `huggingface-cli login`.
+    Returns (data_dir, archive or None, videos_dir or None).
+    """
+    from huggingface_hub import hf_hub_download, snapshot_download
+    download_dir = Path(download_dir).resolve()
+    prefix = subfolder.strip('/')
+    def in_repo(name):
+        return f'{prefix}/{name}' if prefix else name
+    common = dict(repo_id=repo_id, repo_type='dataset', revision=revision, local_dir=download_dir)
+    for name in ANNOTATION_FILES:
+        print('Downloaded', hf_hub_download(filename=in_repo(name), **common), flush=True)
+    data_dir = download_dir / prefix if prefix else download_dir
+    archive = videos_dir = None
+    if need_videos:
+        videos = videos.strip('/')
+        if videos.lower().endswith(ARCHIVE_EXTS):
+            print(f'Downloading {in_repo(videos)} (~9.6 GB the first time)...', flush=True)
+            archive = Path(hf_hub_download(filename=in_repo(videos), **common))
+        elif videos.lower().endswith(('.zip', '.tar')):
+            raise ValueError('Only .tar.gz/.tgz archives or a folder of videos are supported')
+        else:
+            print(f'Downloading video folder {in_repo(videos)}/ ...', flush=True)
+            snapshot_download(allow_patterns=[f'{in_repo(videos)}/**'], **common)
+            videos_dir = download_dir / in_repo(videos)
+    return data_dir, archive, videos_dir
+
+
+def prepare_dataset(data_dir, work_dir, videos_dir=None, seed=42, archive=None):
     data_dir, work_dir = Path(data_dir).resolve(), Path(work_dir).resolve()
     work_dir.mkdir(parents=True, exist_ok=True)
-    names = ['Diving48_vocab.json', 'Diving48_V2_train.json', 'Diving48_V2_test.json']
+    names = list(ANNOTATION_FILES)
     for name in names:
         if not (data_dir / name).is_file():
             raise FileNotFoundError(f'Missing {data_dir / name}')
@@ -90,7 +126,7 @@ def prepare_dataset(data_dir, work_dir, videos_dir=None, seed=42):
         if not video_root.is_dir():
             raise FileNotFoundError(video_root)
     else:
-        archive = data_dir / 'Diving48_rgb.tar.gz'
+        archive = Path(archive).resolve() if archive else data_dir / 'Diving48_rgb.tar.gz'
         if not archive.is_file():
             raise FileNotFoundError(f'Missing {archive}; or pass --videos-dir for extracted videos')
         print(f'Preparing videos from {archive}', flush=True)

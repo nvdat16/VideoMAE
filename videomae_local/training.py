@@ -12,7 +12,22 @@ from transformers import Trainer, TrainingArguments, VideoMAEImageProcessor, Ear
 from prepare_data import write_json
 from .models import VideoFolderDataset, VideoDataCollator, MeanPoolVideoMAEClassifier, EventLevelVideoUnderstandingModel
 
-BACKBONE_NAME = "MCG-NJU/videomae-small-finetuned-kinetics"
+BACKBONES = {
+    "small": "MCG-NJU/videomae-small-finetuned-kinetics",
+    "base": "MCG-NJU/videomae-base",
+    "large": "MCG-NJU/videomae-large",
+}
+BACKBONE_NAME = BACKBONES["small"]
+# (min GPU GB, batch): notebooks dùng 8 / 4 / 2 trên A100 40GB cho small / base / large.
+AUTO_BATCH = {
+    "small": ((35, 8), (20, 4), (0, 2)),
+    "base": ((35, 4), (20, 2), (0, 1)),
+    "large": ((35, 2), (0, 1)),
+}
+
+
+def auto_batch_size(backbone, gpu_gb):
+    return next(batch for min_gb, batch in AUTO_BATCH[backbone] if gpu_gb >= min_gb)
 
 # =========================
 # 10) Metrics: Top@1 và Top@5
@@ -221,17 +236,20 @@ def run(options, prepared):
     global LEARNING_RATE, NUM_EPOCHS, WEIGHT_DECAY, NUM_WORKERS, PRECISION, SEED
     global MODEL_OUTPUT_ROOT, EARLY_STOPPING_PATIENCE, train_dataset, val_dataset
     work = options.work_dir
+    backbone_key, num_clips = options.backbone, options.num_clips
+    backbone_name = BACKBONES[backbone_key]
     config_path = work / 'training_config.json'
     previous = json.loads(config_path.read_text()) if config_path.exists() else None
     gpu_gb = torch.cuda.get_device_properties(0).total_memory / 1024**3
-    batch = options.batch_size or (previous['batch_size'] if previous else (8 if gpu_gb >= 35 else 4 if gpu_gb >= 20 else 2))
+    batch = options.batch_size or (previous['batch_size'] if previous else auto_batch_size(backbone_key, gpu_gb))
     eval_batch = options.eval_batch_size or (previous['eval_batch_size'] if previous else batch)
+    # Same keys as before so existing work-dirs still resume.
     config = {
-        'backbone': BACKBONE_NAME, 'batch_size': batch, 'eval_batch_size': eval_batch,
+        'backbone': backbone_name, 'batch_size': batch, 'eval_batch_size': eval_batch,
         'gradient_accumulation_steps': 48 // batch, 'epochs': options.epochs,
         'learning_rate': options.learning_rate, 'seed': options.seed,
         'precision': options.precision, 'patience': options.patience,
-        'num_frames': 16, 'num_clips': 4, 'dropout': .25, 'weight_decay': .05,
+        'num_frames': 16, 'num_clips': num_clips, 'dropout': .25, 'weight_decay': .05,
         'label_smoothing': .05, 'freeze_backbone': False,
         'split_signature': json.loads((prepared / 'READY.json').read_text())['signature'],
     }
@@ -251,24 +269,31 @@ def run(options, prepared):
     mapping = json.loads((prepared / 'label_map.json').read_text())
     label2id = mapping['label2id']
     classes = sorted(label2id, key=label2id.get)
-    processor = VideoMAEImageProcessor.from_pretrained(BACKBONE_NAME)
+    processor = VideoMAEImageProcessor.from_pretrained(backbone_name)
     datasets = {
         split: VideoFolderDataset(prepared, split, processor, label2id, num_frames=16,
-                                  num_clips=4, train=(split == 'train'))
+                                  num_clips=num_clips, train=(split == 'train'))
         for split in ('train', 'val', 'test')
     }
     train_dataset, val_dataset = datasets['train'], datasets['val']
-    print(f'Batch {batch} x accumulation {GRADIENT_ACCUMULATION_STEPS} = 48', flush=True)
+    print(f'Backbone {backbone_name}; {num_clips} clips x 16 frames; '
+          f'batch {batch} x accumulation {GRADIENT_ACCUMULATION_STEPS} = 48', flush=True)
     selected = ['baseline', 'proposed'] if options.model == 'both' else [options.model]
+    # 4-clip runs keep the original run names so old checkpoints resume.
+    clip_tag = '' if num_clips == 4 else f'_clip{num_clips}'
     for name in selected:
         set_seed(SEED)
-        cls = MeanPoolVideoMAEClassifier if name == 'baseline' else EventLevelVideoUnderstandingModel
-        model = cls(backbone_name=BACKBONE_NAME, num_labels=len(classes), dropout=.25,
-                    freeze_backbone=False, label_smoothing=.05)
+        if name == 'baseline':
+            model = MeanPoolVideoMAEClassifier(backbone_name=backbone_name, num_labels=len(classes),
+                                               dropout=.25, freeze_backbone=False, label_smoothing=.05)
+        else:
+            model = EventLevelVideoUnderstandingModel(
+                backbone_name=backbone_name, num_labels=len(classes), dropout=.25,
+                freeze_backbone=False, label_smoothing=.05, max_num_clips=max(num_clips, 8))
         # Store task labels rather than Kinetics labels in exported config.
         model.config.id2label = {i: c for c, i in label2id.items()}
         model.config.label2id = label2id
-        run_name = f'{name}_videomae_small_v8_diving48'
+        run_name = f'{name}_videomae_{backbone_key}_v8{clip_tag}_diving48'
         trainer, val_metrics = train_model(model, run_name)
         dest = final_root / name
         dest.mkdir(parents=True, exist_ok=True)
@@ -317,7 +342,8 @@ def run(options, prepared):
         metric_path = final_root / name / 'metrics.json'
         if metric_path.exists():
             metric = json.loads(metric_path.read_text())
-            rows.append({'model': name,
+            rows.append({'model': name, 'backbone': backbone_name,
+                         'num_clips': num_clips, 'num_frames': 16,
                          **{f'val_{k}': v for k, v in metric['validation'].items()},
                          **{f'test_{k}': v for k, v in metric['test'].items()}})
     pd.DataFrame(rows).to_csv(final_root / 'model_comparison.csv', index=False)

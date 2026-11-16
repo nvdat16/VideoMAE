@@ -1,6 +1,8 @@
-# VideoMAE-Small / Diving48 — train trên server GPU
+# VideoMAE / Diving48 — train trên server GPU
 
-Chuyển từ `Diving48_VideoMAE_Small_v8_share.ipynb` sang script Python độc lập,
+Chuyển từ `Diving48_VideoMAE_Small_v8_share.ipynb` và các notebook
+`Diving48_VideoMAE_{Small,Base,Large}_v8_clip2_OnlyProposed*.ipynb` (xem mục
+[Notebook clip2](#notebook-clip2--only-proposed-small-base-large)) sang script Python độc lập,
 không cần Colab hay Google Drive. Chạy baseline mean pooling và proposed event-level
 Transformer lần lượt, export kết quả rồi giải phóng GPU trước khi nạp model tiếp theo.
 
@@ -68,7 +70,8 @@ CUDA_VISIBLE_DEVICES=0 python -u train.py \
 ```
 
 Lần đầu cần mạng để tải checkpoint/processor công khai
-`MCG-NJU/videomae-small-finetuned-kinetics` vào Hugging Face cache.
+`MCG-NJU/videomae-small-finetuned-kinetics` (hoặc `videomae-base` ~380 MB, `videomae-large`
+~1.3 GB với `--backbone`) vào Hugging Face cache.
 Dùng `HF_HOME=/path/to/cache` nếu muốn chọn nơi lưu cache.
 
 ## 2. Dataset đúng cấu trúc trong ảnh
@@ -133,6 +136,64 @@ nohup env CUDA_VISIBLE_DEVICES=0 python -u train.py \
 tail -f train.log
 ```
 
+### Notebook clip2 / Only Proposed (Small, Base, Large)
+
+`Diving48_VideoMAE_{Small,Base,Large}_v8_clip2_OnlyProposed*.ipynb` dùng chung pipeline v8 ở trên,
+chỉ khác: **2 clip** × 16 frame mỗi video, **chỉ train/test model proposed**, và đổi backbone.
+
+| Notebook | `--backbone` | Checkpoint Hugging Face | Batch mặc định (A100 40GB) |
+|---|---|---|---|
+| `..._Small_v8_clip2_OnlyProposed_local` | `small` | `MCG-NJU/videomae-small-finetuned-kinetics` | 8 × accumulation 6 |
+| `..._Base_v8_clip2_OnlyProposed_local` | `base` | `MCG-NJU/videomae-base` | 4 × accumulation 12 |
+| `..._Large_v8_clip2_OnlyProposed` | `large` | `MCG-NJU/videomae-large` | 2 × accumulation 24 |
+
+Batch tự chọn theo backbone và bộ nhớ GPU (small 8/4/2, base 4/2/1, large 2/1), luôn giữ
+effective batch 48. Chạy bằng script (mỗi backbone một work-dir riêng; video giải nén một lần vào
+`runs/diving48_data/videos` rồi dùng chung):
+
+```bash
+# Một lượt, cùng một GPU: base -> small -> large (all = base small large)
+DATA_DIR=/path/to/Dataset GPU=0 scripts/train_clip2_proposed.sh base small large
+
+# Chạy nền, giữ sau khi ngắt SSH; mỗi backbone có log riêng, run_all.log có cả tổng kết
+DATA_DIR=/path/to/Dataset GPU=0 nohup scripts/train_clip2_proposed.sh all > run_all.log 2>&1 &
+tail -f run_all.log
+
+# Một backbone; hoặc mỗi GPU một backbone song song
+DATA_DIR=/path/to/Dataset GPU=0 scripts/train_clip2_proposed.sh small
+DATA_DIR=/path/to/Dataset GPU=1 scripts/train_clip2_proposed.sh large
+
+# Tải từ Hugging Face như bản notebook _local (repo private: export HF_TOKEN=hf_...)
+HF_REPO=username/diving48 GPU=0 scripts/train_clip2_proposed.sh all
+```
+
+Nhiều backbone chạy tuần tự, mỗi backbone một tiến trình nên GPU được giải phóng hoàn toàn trước
+model sau. Backbone lỗi (ví dụ OOM) không chặn các backbone còn lại; cuối cùng script in tổng kết
+OK/LỖI, thời gian và `model_comparison.csv` của từng backbone, trả mã 1 nếu có lỗi. Chạy lại đúng lệnh:
+backbone đã xong chỉ nạp best checkpoint và export lại, backbone dở thì train tiếp từ checkpoint.
+
+Tham số sau tên backbone được chuyển cho `train.py` và áp dụng cho **mọi** backbone (ví dụ
+`--num-workers 8`, `--precision bf16`). Không truyền `--batch-size` thì batch tự chọn riêng theo
+từng backbone; `--batch-size` cố định nên chỉ dùng khi chạy một backbone. Nếu chạy song song nhiều backbone ngay lần đầu, script khóa bước giải nén
+bằng `flock` (nếu có); không có `flock` thì chạy một backbone trước để giải nén xong. Tương đương
+gọi trực tiếp:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python -u train.py --data-dir /path/to/Dataset \
+  --videos-dir ./runs/diving48_data/videos \
+  --work-dir ./runs/diving48_v8_base_clip2_proposed \
+  --backbone base --num-clips 2 --model proposed
+```
+
+Từ Hugging Face trực tiếp bằng `train.py`: `--hf-repo user/ds` thay cho `--data-dir`; thêm
+`--hf-subfolder` nếu file nằm trong thư mục con, `--hf-videos rgb` nếu video là thư mục `.mp4` thay vì
+`Diving48_rgb.tar.gz`. File tải về nằm trong `<work-dir>/hf_download` và tự tải tiếp nếu bị ngắt.
+
+Kết quả tương ứng `proposed_only_results_top1_top5_clip2.csv` của notebook nằm ở
+`final_outputs/model_comparison.csv` (có cột `backbone`, `num_clips`, `num_frames`). Run name là
+`proposed_videomae_<backbone>_v8_clip2_diving48`. Checkpoint Colab/notebook không resume được bằng
+script; train lại từ đầu trên server.
+
 Xem `python train.py --help` cho các tùy chọn. Mặc định fp16; GPU hỗ trợ có thể dùng
 `--precision bf16`, hoặc `--precision fp32`. Giảm `--num-workers 0` khi RAM hạn chế
 hoặc cần xem lỗi decode trực tiếp. Video lỗi sẽ dừng với tên file thay vì thay bằng
@@ -175,13 +236,15 @@ runs/diving48_v8_small/
 Hai model là `torch.nn.Module` tùy chỉnh, không nạp bằng `AutoModelForVideoClassification`.
 Để nạp weights đã export, khởi tạo lớp tương ứng trong `videomae_local.models` với
 `num_labels` lấy từ label map, rồi `load_state_dict(safetensors.torch.load_file(...))`.
-Cần cùng backbone và cấu hình model; model proposed dùng `max_num_clips=8`.
+Cần cùng backbone và cấu hình model; model proposed dùng `max_num_clips=max(num_clips, 8)`
+(= 8 với 2 hoặc 4 clip). Backbone và số clip lưu trong `model/training_config.json`.
 
 ## Kiểm tra cục bộ
 
 ```bash
 python -m unittest discover -s tests -v
 python -m compileall -q train.py prepare_data.py videomae_local tests
+bash -n scripts/train_clip2_proposed.sh
 ```
 
 Các test dữ liệu kiểm tra giải nén an toàn, split tất định, cache và phát hiện thiếu video.

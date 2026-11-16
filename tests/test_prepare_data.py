@@ -72,6 +72,31 @@ class PrepareTests(unittest.TestCase):
         self.assertFalse((self.work / 'outside.mp4').exists())
         self.assertFalse((self.work / 'videos').exists())
 
+    def test_hf_download_feeds_prepare(self):
+        try:
+            import huggingface_hub  # noqa: F401
+        except ImportError:
+            self.skipTest('huggingface_hub not installed')
+        from unittest.mock import patch
+        from prepare_data import download_from_hf
+        requested = []
+        def fake_download(repo_id, filename, repo_type, revision, local_dir):
+            # Mimic hf_hub_download(local_dir=...): file lands at local_dir/<path in repo>.
+            requested.append(filename)
+            dest = Path(local_dir) / filename
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes((self.data / Path(filename).name).read_bytes())
+            return str(dest)
+        with patch('huggingface_hub.hf_hub_download', side_effect=fake_download):
+            data_dir, archive, videos = download_from_hf('user/ds', self.root / 'hf', subfolder='sub')
+            p = prepare_dataset(data_dir, self.work, videos, archive=archive)
+            self.assertEqual(len(self.rows(p)), 20)
+            self.assertIsNone(videos)
+            self.assertEqual(requested[-1], 'sub/Diving48_rgb.tar.gz')
+            requested.clear()
+            download_from_hf('user/ds', self.root / 'hf', need_videos=False)
+            self.assertEqual(len(requested), 3)
+
     def test_rare_classes_and_determinism(self):
         self.assertEqual(stratified_split_files([]), ([], [], []))
         self.assertEqual(tuple(map(len, stratified_split_files(['a']))), (1, 0, 0))

@@ -102,7 +102,7 @@ class TrainingTests(unittest.TestCase):
         samples.samples = [(f'clip-{i}.mp4', i % 2) for i in range(len(samples))]
         options = SimpleNamespace(work_dir=root, batch_size=1, eval_batch_size=1, epochs=1,
                                   learning_rate=2e-5, seed=42, precision='fp32', patience=3,
-                                  num_workers=0, model='both')
+                                  num_workers=0, model='both', backbone='small', num_clips=4)
         processor = VideoMAEImageProcessor()
         with patch.dict(os.environ, {'MPLCONFIGDIR': str(root / 'mpl')}), \
              patch('videomae_local.models.VideoMAEModel.from_pretrained', side_effect=self.backbone), \
@@ -117,9 +117,32 @@ class TrainingTests(unittest.TestCase):
                                  'model/model.safetensors', 'model/config.json', 'model/preprocessor_config.json'):
                     self.assertTrue((dest / filename).is_file(), filename)
             self.assertTrue((root / 'final_outputs' / 'model_comparison.csv').is_file())
+            # Default 4-clip small runs keep their original checkpoint names.
+            self.assertTrue((root / 'checkpoints' / 'proposed_videomae_small_v8_diving48').is_dir())
             options.epochs = 2
             with self.assertRaisesRegex(ValueError, 'Resume configuration changed'):
                 tr.run(options, prepared)
+
+            # clip2 / proposed-only variant (the *_clip2_OnlyProposed notebooks) in a fresh work-dir.
+            clip2 = root / 'clip2'
+            clip2.mkdir()  # prepare_dataset creates the work-dir in real runs
+            clip2_opts = SimpleNamespace(**{**vars(options), 'work_dir': clip2, 'epochs': 1,
+                                            'model': 'proposed', 'backbone': 'base', 'num_clips': 2})
+            tr.run(clip2_opts, prepared)
+            config = json.loads((clip2 / 'training_config.json').read_text())
+            self.assertEqual((config['backbone'], config['num_clips']), ('MCG-NJU/videomae-base', 2))
+            self.assertTrue((clip2 / 'checkpoints' / 'proposed_videomae_base_v8_clip2_diving48').is_dir())
+            self.assertFalse((clip2 / 'final_outputs' / 'baseline').exists())
+            import pandas as pd
+            row = pd.read_csv(clip2 / 'final_outputs' / 'model_comparison.csv').to_dict('records')
+            self.assertEqual([(r['model'], r['num_clips']) for r in row], [('proposed', 2)])
+
+    def test_auto_batch_size_per_backbone(self):
+        self.assertEqual([tr.auto_batch_size(b, 40) for b in ('small', 'base', 'large')], [8, 4, 2])
+        self.assertEqual([tr.auto_batch_size(b, 16) for b in ('small', 'base', 'large')], [2, 1, 1])
+        for backbone in tr.AUTO_BATCH:
+            for gb in (8, 24, 80):
+                self.assertEqual(48 % tr.auto_batch_size(backbone, gb), 0)
 
     def test_resume_after_epoch(self):
         class StopAfterEpoch(TrainerCallback):
