@@ -2,7 +2,9 @@
 
 Chuyển từ `Diving48_VideoMAE_Small_v8_share.ipynb` và các notebook
 `Diving48_VideoMAE_{Small,Base,Large}_v8_clip2_OnlyProposed*.ipynb` (xem mục
-[Notebook clip2](#notebook-clip2--only-proposed-small-base-large)) sang script Python độc lập,
+[Notebook clip2](#notebook-clip2--only-proposed-small-base-large)) và
+`Diving48_TimeSformer_Base_v8_clip2_OnlyProposed_local` (xem mục
+[TimeSformer](#notebook-timesformer-base--only-proposed-2-3-5-clip)) sang script Python độc lập,
 không cần Colab hay Google Drive. Chạy baseline mean pooling và proposed event-level
 Transformer lần lượt, export kết quả rồi giải phóng GPU trước khi nạp model tiếp theo.
 
@@ -172,6 +174,52 @@ model sau. Backbone lỗi (ví dụ OOM) không chặn các backbone còn lại;
 OK/LỖI, thời gian và `model_comparison.csv` của từng backbone, trả mã 1 nếu có lỗi. Chạy lại đúng lệnh:
 backbone đã xong chỉ nạp best checkpoint và export lại, backbone dở thì train tiếp từ checkpoint.
 
+**4 clip, 5 clip** (hoặc số clip khác) dùng cùng script; video đã giải nén được dùng lại:
+
+```bash
+DATA_DIR=/path/to/Dataset GPU=0 nohup scripts/train_clip4_proposed.sh all --num-workers 12 > run_clip4.log 2>&1 &
+DATA_DIR=/path/to/Dataset GPU=0 nohup scripts/train_clip5_proposed.sh all --num-workers 12 > run_clip5.log 2>&1 &
+# tương đương: NUM_CLIPS=4 (hoặc 5) scripts/train_clip2_proposed.sh all ...
+# baseline + proposed như notebook v8 gốc: thêm MODEL=both
+# chạy clip4 sau khi clip2 xong: scripts/train_clip2_proposed.sh all && scripts/train_clip4_proposed.sh all
+```
+
+Work-dir là `runs/diving48_v8_<backbone>_clip<NUM_CLIPS>_<MODEL>` (clip2 proposed giữ tên cũ). Mỗi
+epoch với 4 clip tốn khoảng gấp đôi thời gian và bộ nhớ so với 2 clip, 5 clip khoảng gấp 2,5 lần. Batch
+tự chọn chỉ theo backbone và GPU, không theo số clip: nếu OOM thì truyền `--batch-size` nhỏ hơn (ước của 48). Nếu một backbone đang được tiến
+trình khác train vào cùng work-dir, script bỏ qua backbone đó để không ghi chồng checkpoint.
+
+### Notebook TimeSformer-Base / Only Proposed (2, 3, 5 clip)
+
+`Diving48_TimeSformer_Base_v8_clip2_OnlyProposed_local (1).ipynb` dùng chung pipeline v8 và cùng
+model proposed, chỉ đổi backbone sang **TimeSformer-Base** (`facebook/timesformer-base-finetuned-k400`,
+~490 MB, tự tải vào Hugging Face cache lần đầu) với **8 frame/clip** (TimeSformer được pretrain 8 frame).
+Trong script đây là `--backbone timesformer`; batch tự chọn như notebook: 4 × accumulation 12 trên GPU
+≥ 35 GB (2 × 24 khi ≥ 20 GB, còn lại 1 × 48).
+
+```bash
+# 2 -> 3 -> 5 clip lần lượt trên GPU 0 (không truyền số clip = 2 3 5), chạy nền
+DATA_DIR=/path/to/Dataset GPU=0 nohup scripts/train_timesformer_proposed.sh 2 3 5 --num-workers 12 \
+  > run_timesformer.log 2>&1 &
+tail -f run_timesformer.log
+
+# Mỗi GPU một số clip, song song
+DATA_DIR=/path/to/Dataset GPU=0 scripts/train_timesformer_proposed.sh 2
+DATA_DIR=/path/to/Dataset GPU=1 scripts/train_timesformer_proposed.sh 3
+DATA_DIR=/path/to/Dataset GPU=2 scripts/train_timesformer_proposed.sh 5
+
+# Tương đương: NUM_CLIPS=3 scripts/train_clip2_proposed.sh timesformer
+```
+
+Work-dir là `runs/diving48_v8_timesformer_clip<N>_proposed`, run name
+`proposed_timesformer_base_v8_clip<N>_diving48`; video giải nén ở `runs/diving48_data/videos` dùng chung
+với các run VideoMAE. Mỗi số clip là một tiến trình riêng; số clip lỗi (ví dụ OOM) không chặn số clip sau,
+cuối cùng in tổng kết và trả mã 1. Bộ nhớ và thời gian mỗi step tỉ lệ với số clip (5 clip ≈ 2,5 lần
+2 clip); nếu OOM ở 5 clip, chạy lại riêng `... train_timesformer_proposed.sh 5 --batch-size 2` với
+work-dir mới (xoá `runs/diving48_v8_timesformer_clip5_proposed` hoặc đặt `RUNS_DIR` khác). Kết quả tương ứng
+`proposed_only_results_top1_top5_clip<N>.csv` của notebook là `final_outputs/model_comparison.csv`
+(`num_frames` = 8).
+
 Tham số sau tên backbone được chuyển cho `train.py` và áp dụng cho **mọi** backbone (ví dụ
 `--num-workers 8`, `--precision bf16`). Không truyền `--batch-size` thì batch tự chọn riêng theo
 từng backbone; `--batch-size` cố định nên chỉ dùng khi chạy một backbone. Nếu chạy song song nhiều backbone ngay lần đầu, script khóa bước giải nén
@@ -237,14 +285,15 @@ Hai model là `torch.nn.Module` tùy chỉnh, không nạp bằng `AutoModelForV
 Để nạp weights đã export, khởi tạo lớp tương ứng trong `videomae_local.models` với
 `num_labels` lấy từ label map, rồi `load_state_dict(safetensors.torch.load_file(...))`.
 Cần cùng backbone và cấu hình model; model proposed dùng `max_num_clips=max(num_clips, 8)`
-(= 8 với 2 hoặc 4 clip). Backbone và số clip lưu trong `model/training_config.json`.
+(= 8 với 2 hoặc 4 clip) và `backbone_family="timesformer"` cho TimeSformer. Backbone, số clip và số
+frame lưu trong `model/training_config.json`.
 
 ## Kiểm tra cục bộ
 
 ```bash
 python -m unittest discover -s tests -v
 python -m compileall -q train.py prepare_data.py videomae_local tests
-bash -n scripts/train_clip2_proposed.sh
+bash -n scripts/train_clip2_proposed.sh scripts/train_timesformer_proposed.sh
 ```
 
 Các test dữ liệu kiểm tra giải nén an toàn, split tất định, cache và phát hiện thiếu video.

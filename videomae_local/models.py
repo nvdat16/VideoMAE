@@ -1,4 +1,4 @@
-"""VideoMAE architectures and temporal sampling ported from notebook v8."""
+"""VideoMAE / TimeSformer architectures and temporal sampling ported from notebook v8."""
 import random
 from pathlib import Path
 import av
@@ -6,12 +6,18 @@ import numpy as np
 import torch
 from torch import nn
 from torch.utils.data import Dataset
-from transformers import VideoMAEModel
+from transformers import TimesformerModel, VideoMAEModel
 from transformers.modeling_outputs import ImageClassifierOutput
 from prepare_data import VIDEO_EXTS
 
 def is_video_file(path):
     return path.suffix.lower() in VIDEO_EXTS
+
+
+def load_backbone(backbone_name, family="videomae"):
+    """family: "videomae" (VideoMAEModel) or "timesformer" (TimesformerModel)."""
+    cls = TimesformerModel if family == "timesformer" else VideoMAEModel
+    return cls.from_pretrained(backbone_name)
 
 # =========================
 # 8) Dataset + collator
@@ -130,9 +136,10 @@ class MeanPoolVideoMAEClassifier(nn.Module):
     # (forward có **kwargs nên mặc định Trainer coi model tự chuẩn hoá loss -> gradient bị nhân GRADIENT_ACCUMULATION_STEPS lần)
     accepts_loss_kwargs = False
 
-    def __init__(self, backbone_name, num_labels, dropout=0.25, freeze_backbone=False, label_smoothing=0.0):
+    def __init__(self, backbone_name, num_labels, dropout=0.25, freeze_backbone=False, label_smoothing=0.0,
+                 backbone_family="videomae"):
         super().__init__()
-        self.backbone = VideoMAEModel.from_pretrained(backbone_name)
+        self.backbone = load_backbone(backbone_name, backbone_family)
         self.config = self.backbone.config
         hidden_size = self.backbone.config.hidden_size
         self.dropout = nn.Dropout(dropout)
@@ -201,9 +208,10 @@ class EventLevelVideoUnderstandingModel(nn.Module):
         max_num_clips=8,
         event_encoder_layers=1,
         event_encoder_heads=4,
+        backbone_family="videomae",
     ):
         super().__init__()
-        self.backbone = VideoMAEModel.from_pretrained(backbone_name)
+        self.backbone = load_backbone(backbone_name, backbone_family)
         self.config = self.backbone.config
         hidden_size = self.backbone.config.hidden_size
 

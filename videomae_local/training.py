@@ -16,13 +16,18 @@ BACKBONES = {
     "small": "MCG-NJU/videomae-small-finetuned-kinetics",
     "base": "MCG-NJU/videomae-base",
     "large": "MCG-NJU/videomae-large",
+    # Notebook Diving48_TimeSformer_Base_v8_clip2_OnlyProposed_local.
+    "timesformer": "facebook/timesformer-base-finetuned-k400",
 }
+# TimeSformer-Base was pretrained with 8 frames per clip; VideoMAE uses 16.
+NUM_FRAMES = {"small": 16, "base": 16, "large": 16, "timesformer": 8}
 BACKBONE_NAME = BACKBONES["small"]
 # (min GPU GB, batch): notebooks dùng 8 / 4 / 2 trên A100 40GB cho small / base / large.
 AUTO_BATCH = {
     "small": ((35, 8), (20, 4), (0, 2)),
     "base": ((35, 4), (20, 2), (0, 1)),
     "large": ((35, 2), (0, 1)),
+    "timesformer": ((35, 4), (20, 2), (0, 1)),  # notebook: 4 x 12 on A100 40GB
 }
 
 
@@ -238,6 +243,8 @@ def run(options, prepared):
     work = options.work_dir
     backbone_key, num_clips = options.backbone, options.num_clips
     backbone_name = BACKBONES[backbone_key]
+    num_frames = NUM_FRAMES[backbone_key]
+    family = 'timesformer' if backbone_key == 'timesformer' else 'videomae'
     config_path = work / 'training_config.json'
     previous = json.loads(config_path.read_text()) if config_path.exists() else None
     gpu_gb = torch.cuda.get_device_properties(0).total_memory / 1024**3
@@ -249,7 +256,7 @@ def run(options, prepared):
         'gradient_accumulation_steps': 48 // batch, 'epochs': options.epochs,
         'learning_rate': options.learning_rate, 'seed': options.seed,
         'precision': options.precision, 'patience': options.patience,
-        'num_frames': 16, 'num_clips': num_clips, 'dropout': .25, 'weight_decay': .05,
+        'num_frames': num_frames, 'num_clips': num_clips, 'dropout': .25, 'weight_decay': .05,
         'label_smoothing': .05, 'freeze_backbone': False,
         'split_signature': json.loads((prepared / 'READY.json').read_text())['signature'],
     }
@@ -271,12 +278,12 @@ def run(options, prepared):
     classes = sorted(label2id, key=label2id.get)
     processor = VideoMAEImageProcessor.from_pretrained(backbone_name)
     datasets = {
-        split: VideoFolderDataset(prepared, split, processor, label2id, num_frames=16,
+        split: VideoFolderDataset(prepared, split, processor, label2id, num_frames=num_frames,
                                   num_clips=num_clips, train=(split == 'train'))
         for split in ('train', 'val', 'test')
     }
     train_dataset, val_dataset = datasets['train'], datasets['val']
-    print(f'Backbone {backbone_name}; {num_clips} clips x 16 frames; '
+    print(f'Backbone {backbone_name}; {num_clips} clips x {num_frames} frames; '
           f'batch {batch} x accumulation {GRADIENT_ACCUMULATION_STEPS} = 48', flush=True)
     selected = ['baseline', 'proposed'] if options.model == 'both' else [options.model]
     # 4-clip runs keep the original run names so old checkpoints resume.
@@ -285,15 +292,19 @@ def run(options, prepared):
         set_seed(SEED)
         if name == 'baseline':
             model = MeanPoolVideoMAEClassifier(backbone_name=backbone_name, num_labels=len(classes),
-                                               dropout=.25, freeze_backbone=False, label_smoothing=.05)
+                                               dropout=.25, freeze_backbone=False, label_smoothing=.05,
+                                               backbone_family=family)
         else:
             model = EventLevelVideoUnderstandingModel(
                 backbone_name=backbone_name, num_labels=len(classes), dropout=.25,
-                freeze_backbone=False, label_smoothing=.05, max_num_clips=max(num_clips, 8))
+                freeze_backbone=False, label_smoothing=.05, max_num_clips=max(num_clips, 8),
+                backbone_family=family)
         # Store task labels rather than Kinetics labels in exported config.
         model.config.id2label = {i: c for c, i in label2id.items()}
         model.config.label2id = label2id
-        run_name = f'{name}_videomae_{backbone_key}_v8{clip_tag}_diving48'
+        # VideoMAE: <model>_videomae_<size>_v8...; TimeSformer: <model>_timesformer_base_v8...
+        tag = 'timesformer_base' if family == 'timesformer' else f'videomae_{backbone_key}'
+        run_name = f'{name}_{tag}_v8{clip_tag}_diving48'
         trainer, val_metrics = train_model(model, run_name)
         dest = final_root / name
         dest.mkdir(parents=True, exist_ok=True)
@@ -343,7 +354,7 @@ def run(options, prepared):
         if metric_path.exists():
             metric = json.loads(metric_path.read_text())
             rows.append({'model': name, 'backbone': backbone_name,
-                         'num_clips': num_clips, 'num_frames': 16,
+                         'num_clips': num_clips, 'num_frames': num_frames,
                          **{f'val_{k}': v for k, v in metric['validation'].items()},
                          **{f'test_{k}': v for k, v in metric['test'].items()}})
     pd.DataFrame(rows).to_csv(final_root / 'model_comparison.csv', index=False)

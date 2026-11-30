@@ -4,7 +4,7 @@ import argparse
 from pathlib import Path
 from prepare_data import download_from_hf, prepare_dataset
 
-BACKBONE_CHOICES = ('small', 'base', 'large')  # keys of videomae_local.training.BACKBONES
+BACKBONE_CHOICES = ('small', 'base', 'large', 'timesformer')  # keys of videomae_local.training.BACKBONES
 
 
 def parse_args():
@@ -14,8 +14,9 @@ def parse_args():
     p.add_argument('--videos-dir', type=Path, help='Already extracted Diving48 videos; skips tar extraction')
     p.add_argument('--prepare-only', action='store_true')
     p.add_argument('--backbone', choices=BACKBONE_CHOICES, default='small',
-                   help='small=videomae-small-finetuned-kinetics, base=videomae-base, large=videomae-large')
-    p.add_argument('--num-clips', type=int, default=4, help='16-frame clips per video (clip2 notebooks: 2)')
+                   help='small=videomae-small-finetuned-kinetics, base=videomae-base, large=videomae-large, '
+                        'timesformer=facebook/timesformer-base-finetuned-k400 (8 frames/clip)')
+    p.add_argument('--num-clips', type=int, default=4, help='Clips per video (16 frames for VideoMAE, 8 for TimeSformer; clip2 notebooks: 2)')
     p.add_argument('--model', choices=['both', 'baseline', 'proposed'], default='both')
     p.add_argument('--seed', type=int, default=42)
     p.add_argument('--epochs', type=int, default=30)

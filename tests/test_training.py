@@ -45,6 +45,13 @@ class TrainingTests(unittest.TestCase):
                                intermediate_size=16)
         return VideoMAEModel(config)
 
+    @staticmethod
+    def timesformer(*args, **kwargs):
+        from transformers import TimesformerConfig, TimesformerModel
+        config = TimesformerConfig(image_size=16, patch_size=8, num_frames=4, hidden_size=8,
+                                   num_hidden_layers=1, num_attention_heads=2, intermediate_size=16)
+        return TimesformerModel(config)
+
     def test_both_models_train_predict_and_reload(self):
         with patch('videomae_local.models.VideoMAEModel.from_pretrained', side_effect=self.backbone):
             for name, cls in [('baseline', MeanPoolVideoMAEClassifier), ('proposed', EventLevelVideoUnderstandingModel)]:
@@ -137,8 +144,22 @@ class TrainingTests(unittest.TestCase):
             row = pd.read_csv(clip2 / 'final_outputs' / 'model_comparison.csv').to_dict('records')
             self.assertEqual([(r['model'], r['num_clips']) for r in row], [('proposed', 2)])
 
+            # TimeSformer-Base notebook (8 frames/clip), proposed-only, 3 clips.
+            ts = root / 'timesformer_clip3'
+            ts.mkdir()
+            ts_opts = SimpleNamespace(**{**vars(clip2_opts), 'work_dir': ts, 'backbone': 'timesformer',
+                                         'num_clips': 3})
+            with patch('videomae_local.models.TimesformerModel.from_pretrained', side_effect=self.timesformer):
+                tr.run(ts_opts, prepared)
+            config = json.loads((ts / 'training_config.json').read_text())
+            self.assertEqual((config['backbone'], config['num_frames'], config['num_clips']),
+                             ('facebook/timesformer-base-finetuned-k400', 8, 3))
+            self.assertTrue((ts / 'checkpoints' / 'proposed_timesformer_base_v8_clip3_diving48').is_dir())
+            row = pd.read_csv(ts / 'final_outputs' / 'model_comparison.csv').to_dict('records')
+            self.assertEqual([(r['model'], r['num_clips'], r['num_frames']) for r in row], [('proposed', 3, 8)])
+
     def test_auto_batch_size_per_backbone(self):
-        self.assertEqual([tr.auto_batch_size(b, 40) for b in ('small', 'base', 'large')], [8, 4, 2])
+        self.assertEqual([tr.auto_batch_size(b, 40) for b in ('small', 'base', 'large', 'timesformer')], [8, 4, 2, 4])
         self.assertEqual([tr.auto_batch_size(b, 16) for b in ('small', 'base', 'large')], [2, 1, 1])
         for backbone in tr.AUTO_BATCH:
             for gb in (8, 24, 80):
