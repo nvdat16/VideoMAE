@@ -189,12 +189,30 @@ def load_weights_from_checkpoint(model, ckpt_dir):
     model.load_state_dict(state_dict)
 
 
+# Cách optimizer chạy (không phải trạng thái học): phụ thuộc máy/phiên bản torch, không nên lấy từ checkpoint.
+OPTIMIZER_IMPL_KEYS = ("fused", "foreach", "capturable")
+
+
+class ResumeAnywhereTrainer(Trainer):
+    """Resume checkpoint tạo trên máy khác. transformers chọn adamw_torch_fused khi torch >= 2.8 và adamw_torch
+    khi cũ hơn; optimizer.load_state_dict lại chép cờ fused/foreach của checkpoint vào param_groups. Checkpoint
+    Modal (torch 2.6, foreach) nạp vào GB10 (torch 2.9, fused) khi đó lỗi fp16: "Expected grad_scale and
+    found_inf to be None". Giữ cờ của optimizer hiện tại; moment/step của Adam vẫn nạp từ checkpoint."""
+
+    def _load_optimizer_and_scheduler(self, checkpoint):
+        groups = self.optimizer.param_groups if self.optimizer is not None else []
+        impl = [{k: g[k] for k in OPTIMIZER_IMPL_KEYS if k in g} for g in groups]
+        super()._load_optimizer_and_scheduler(checkpoint)
+        for group, flags in zip(self.optimizer.param_groups if impl else [], impl):
+            group.update(flags)
+
+
 def train_model(model, run_name):
     output_dir = os.path.join(MODEL_OUTPUT_ROOT, run_name)
     args = build_training_args(run_name, output_dir)
     progress_cb = EpochProgressCallback(output_dir)
 
-    trainer = Trainer(
+    trainer = ResumeAnywhereTrainer(
         model=model,
         args=args,
         train_dataset=train_dataset,

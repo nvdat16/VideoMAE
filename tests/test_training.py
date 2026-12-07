@@ -193,12 +193,12 @@ class TrainingTests(unittest.TestCase):
         class StopAfterEpoch(TrainerCallback):
             def on_epoch_end(self, args, state, control, **kwargs):
                 control.should_training_stop = True
-        original_trainer = tr.Trainer
+        original_trainer = tr.ResumeAnywhereTrainer
         def make_trainer(**kwargs):
             kwargs['callbacks'].append(StopAfterEpoch())
             return original_trainer(**kwargs)
         with patch('videomae_local.models.VideoMAEModel.from_pretrained', side_effect=self.backbone):
-            with patch.object(tr, 'Trainer', side_effect=make_trainer):
+            with patch.object(tr, 'ResumeAnywhereTrainer', side_effect=make_trainer):
                 trainer, _ = tr.train_model(MeanPoolVideoMAEClassifier('tiny', 2), 'resume')
             self.assertEqual(trainer.state.global_step, 2)
             # Simulate interruption after the saved epoch, before successful completion marker.
@@ -208,6 +208,32 @@ class TrainingTests(unittest.TestCase):
             self.assertEqual(resumed.state.epoch, 2)
             done = json.loads((Path(self.tmp.name) / 'resume' / 'TRAINING_DONE.json').read_text())
             self.assertEqual(done['global_step'], 4)
+
+    def test_resume_checkpoint_from_other_optimizer_impl(self):
+        # Checkpoint Modal (torch 2.6, AdamW foreach) resume trên GB10 (torch 2.9, AdamW fused) và ngược lại.
+        class StopAfterEpoch(TrainerCallback):
+            def on_epoch_end(self, args, state, control, **kwargs):
+                control.should_training_stop = True
+        original_trainer = tr.ResumeAnywhereTrainer
+        def make_trainer(**kwargs):
+            kwargs['callbacks'].append(StopAfterEpoch())
+            return original_trainer(**kwargs)
+        run_dir = Path(self.tmp.name) / 'other_impl'
+        with patch('videomae_local.models.VideoMAEModel.from_pretrained', side_effect=self.backbone):
+            with patch.object(tr, 'ResumeAnywhereTrainer', side_effect=make_trainer):
+                trainer, _ = tr.train_model(MeanPoolVideoMAEClassifier('tiny', 2), 'other_impl')
+            expected = {k: trainer.optimizer.param_groups[0].get(k) for k in tr.OPTIMIZER_IMPL_KEYS}
+            # Giả lập checkpoint do optimizer kiểu khác lưu.
+            opt_path = run_dir / 'checkpoint-2' / 'optimizer.pt'
+            state = torch.load(opt_path, weights_only=False)
+            for group in state['param_groups']:
+                group['foreach'], group['fused'] = not bool(expected.get('foreach')), None
+            torch.save(state, opt_path)
+            (run_dir / 'TRAINING_DONE.json').unlink()
+            resumed, _ = tr.train_model(MeanPoolVideoMAEClassifier('tiny', 2), 'other_impl')
+            self.assertEqual(resumed.state.global_step, 4)
+            for group in resumed.optimizer.param_groups:
+                self.assertEqual({k: group.get(k) for k in tr.OPTIMIZER_IMPL_KEYS}, expected)
 
 
 if __name__ == '__main__':
