@@ -236,5 +236,36 @@ class TrainingTests(unittest.TestCase):
                 self.assertEqual({k: group.get(k) for k in tr.OPTIMIZER_IMPL_KEYS}, expected)
 
 
+@unittest.skipUnless(HAS_ML and torch.cuda.is_available(), 'Cần GPU CUDA')
+class OptimizerImplCudaTests(unittest.TestCase):
+    """Đúng tình huống Modal -> GB10: state AdamW foreach nạp vào AdamW fused (và ngược lại), bước fp16 GradScaler."""
+
+    def check(self, saved_kwargs, live_kwargs):
+        layer = torch.nn.Linear(4, 2).cuda()
+        def train_step(opt, scaler=None):
+            loss = layer(torch.randn(3, 4, device='cuda')).square().mean()
+            if scaler is None:
+                loss.backward(); opt.step()
+            else:
+                scaler.scale(loss).backward(); scaler.step(opt); scaler.update()
+            opt.zero_grad()
+        saved = torch.optim.AdamW(layer.parameters(), lr=1e-3, **saved_kwargs)
+        train_step(saved)
+        state = saved.state_dict()
+        live = torch.optim.AdamW(layer.parameters(), lr=1e-3, **live_kwargs)
+        impl = tr.optimizer_impl(live)
+        live.load_state_dict(state)
+        tr.restore_optimizer_impl(live, impl)
+        train_step(live, torch.amp.GradScaler('cuda'))
+        for p in layer.parameters():
+            self.assertEqual(float(live.state[p]['step']), 2.0)
+
+    def test_foreach_checkpoint_into_fused(self):
+        self.check({'foreach': True}, {'fused': True})
+
+    def test_fused_checkpoint_into_foreach(self):
+        self.check({'fused': True}, {'foreach': True})
+
+
 if __name__ == '__main__':
     unittest.main()

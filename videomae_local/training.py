@@ -193,6 +193,27 @@ def load_weights_from_checkpoint(model, ckpt_dir):
 OPTIMIZER_IMPL_KEYS = ("fused", "foreach", "capturable")
 
 
+def optimizer_impl(optimizer):
+    """Cờ fused/foreach/capturable của từng param_group (đọc trước khi nạp checkpoint)."""
+    optimizer = getattr(optimizer, "optimizer", optimizer)  # AcceleratedOptimizer -> torch optimizer
+    return [{k: g[k] for k in OPTIMIZER_IMPL_KEYS if k in g} for g in optimizer.param_groups]
+
+
+def restore_optimizer_impl(optimizer, impl):
+    """Sau optimizer.load_state_dict: trả lại cờ của optimizer hiện tại và đặt tensor step đúng chỗ cờ đó cần.
+    torch chọn chỗ đặt step lúc nạp theo cờ của checkpoint: foreach để step trên CPU, còn fused/capturable
+    cần step float32 cùng device với tham số."""
+    optimizer = getattr(optimizer, "optimizer", optimizer)
+    for group, flags in zip(optimizer.param_groups, impl):
+        group.update(flags)
+        on_device = bool(group.get("fused") or group.get("capturable"))
+        for p in group["params"]:
+            state = optimizer.state.get(p)
+            step = state.get("step") if state else None
+            if torch.is_tensor(step):
+                state["step"] = step.to(device=p.device, dtype=torch.float32) if on_device else step.cpu()
+
+
 class ResumeAnywhereTrainer(Trainer):
     """Resume checkpoint tạo trên máy khác. transformers chọn adamw_torch_fused khi torch >= 2.8 và adamw_torch
     khi cũ hơn; optimizer.load_state_dict lại chép cờ fused/foreach của checkpoint vào param_groups. Checkpoint
@@ -200,11 +221,10 @@ class ResumeAnywhereTrainer(Trainer):
     found_inf to be None". Giữ cờ của optimizer hiện tại; moment/step của Adam vẫn nạp từ checkpoint."""
 
     def _load_optimizer_and_scheduler(self, checkpoint):
-        groups = self.optimizer.param_groups if self.optimizer is not None else []
-        impl = [{k: g[k] for k in OPTIMIZER_IMPL_KEYS if k in g} for g in groups]
+        impl = optimizer_impl(self.optimizer) if self.optimizer is not None else None
         super()._load_optimizer_and_scheduler(checkpoint)
-        for group, flags in zip(self.optimizer.param_groups if impl else [], impl):
-            group.update(flags)
+        if impl:
+            restore_optimizer_impl(self.optimizer, impl)
 
 
 def train_model(model, run_name):
