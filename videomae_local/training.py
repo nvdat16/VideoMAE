@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import torch
 from sklearn.metrics import accuracy_score, f1_score, confusion_matrix, classification_report
-from transformers import Trainer, TrainingArguments, VideoMAEImageProcessor, EarlyStoppingCallback, set_seed
+from transformers import Trainer, TrainingArguments, VideoMAEImageProcessor, VivitImageProcessor, EarlyStoppingCallback, set_seed
 from prepare_data import write_json
 from .models import VideoFolderDataset, VideoDataCollator, MeanPoolVideoMAEClassifier, EventLevelVideoUnderstandingModel
 
@@ -18,9 +18,13 @@ BACKBONES = {
     "large": "MCG-NJU/videomae-large",
     # Notebook Diving48_TimeSformer_Base_v8_clip2_OnlyProposed_local.
     "timesformer": "facebook/timesformer-base-finetuned-k400",
+    # Notebook Diving48_ViViT_Base_v8.
+    "vivit": "google/vivit-b-16x2-kinetics400",
 }
-# TimeSformer-Base was pretrained with 8 frames per clip; VideoMAE uses 16.
-NUM_FRAMES = {"small": 16, "base": 16, "large": 16, "timesformer": 8}
+# Frames per clip used in pretraining: TimeSformer-Base 8, ViViT-B/16x2 32, VideoMAE 16.
+NUM_FRAMES = {"small": 16, "base": 16, "large": 16, "timesformer": 8, "vivit": 32}
+# Backbone model class / run-name tag; VideoMAE keys map to "videomae".
+FAMILY = {"timesformer": "timesformer", "vivit": "vivit"}
 BACKBONE_NAME = BACKBONES["small"]
 # (min GPU GB, batch): notebooks dùng 8 / 4 / 2 trên A100 40GB cho small / base / large.
 AUTO_BATCH = {
@@ -28,6 +32,7 @@ AUTO_BATCH = {
     "base": ((35, 4), (20, 2), (0, 1)),
     "large": ((35, 2), (0, 1)),
     "timesformer": ((35, 4), (20, 2), (0, 1)),  # notebook: 4 x 12 on A100 40GB
+    "vivit": ((35, 2), (0, 1)),  # 3136 tokens/clip, global attention; notebook: 2 x 24 on A100 40GB
 }
 
 
@@ -244,7 +249,7 @@ def run(options, prepared):
     backbone_key, num_clips = options.backbone, options.num_clips
     backbone_name = BACKBONES[backbone_key]
     num_frames = NUM_FRAMES[backbone_key]
-    family = 'timesformer' if backbone_key == 'timesformer' else 'videomae'
+    family = FAMILY.get(backbone_key, 'videomae')
     config_path = work / 'training_config.json'
     previous = json.loads(config_path.read_text()) if config_path.exists() else None
     gpu_gb = torch.cuda.get_device_properties(0).total_memory / 1024**3
@@ -276,7 +281,9 @@ def run(options, prepared):
     mapping = json.loads((prepared / 'label_map.json').read_text())
     label2id = mapping['label2id']
     classes = sorted(label2id, key=label2id.get)
-    processor = VideoMAEImageProcessor.from_pretrained(backbone_name)
+    # ViViT scales pixels to [-1, 1]; the TimeSformer checkpoint ships a VideoMAEImageProcessor config.
+    processor_cls = VivitImageProcessor if family == 'vivit' else VideoMAEImageProcessor
+    processor = processor_cls.from_pretrained(backbone_name)
     datasets = {
         split: VideoFolderDataset(prepared, split, processor, label2id, num_frames=num_frames,
                                   num_clips=num_clips, train=(split == 'train'))
@@ -302,8 +309,8 @@ def run(options, prepared):
         # Store task labels rather than Kinetics labels in exported config.
         model.config.id2label = {i: c for c, i in label2id.items()}
         model.config.label2id = label2id
-        # VideoMAE: <model>_videomae_<size>_v8...; TimeSformer: <model>_timesformer_base_v8...
-        tag = 'timesformer_base' if family == 'timesformer' else f'videomae_{backbone_key}'
+        # VideoMAE: <model>_videomae_<size>_v8...; TimeSformer / ViViT: <model>_<family>_base_v8...
+        tag = f'videomae_{backbone_key}' if family == 'videomae' else f'{family}_base'
         run_name = f'{name}_{tag}_v8{clip_tag}_diving48'
         trainer, val_metrics = train_model(model, run_name)
         dest = final_root / name

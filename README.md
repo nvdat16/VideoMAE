@@ -220,6 +220,29 @@ work-dir mới (xoá `runs/diving48_v8_timesformer_clip5_proposed` hoặc đặt
 `proposed_only_results_top1_top5_clip<N>.csv` của notebook là `final_outputs/model_comparison.csv`
 (`num_frames` = 8).
 
+### Notebook ViViT-Base (baseline + proposed, 4 clip)
+
+`Diving48_ViViT_Base_v8.ipynb` dùng chung pipeline v8, đổi backbone sang **ViViT-Base**
+(`google/vivit-b-16x2-kinetics400`, nạp không có pooler, processor `VivitImageProcessor`) với **32 frame/clip**,
+**4 clip**, train **cả baseline lẫn proposed**. Trong script đây là `--backbone vivit`. Mỗi clip có 3136 token với
+attention toàn cục nên rất tốn bộ nhớ: batch tự chọn 2 × accumulation 24 trên GPU ≥ 35 GB (như notebook), còn lại 1 × 48.
+
+```bash
+# Giống notebook: 4 clip, baseline -> proposed, cùng một GPU (chạy trong tmux)
+DATA_DIR=/path/to/Dataset GPU=0 scripts/train_vivit.sh --num-workers 12 2>&1 | tee -a run_vivit.log
+
+# Số clip khác / chỉ proposed
+MODEL=proposed DATA_DIR=/path/to/Dataset GPU=0 scripts/train_vivit.sh 2 3 5 --num-workers 12
+
+# Tương đương: MODEL=both NUM_CLIPS=4 scripts/train_clip2_proposed.sh vivit
+# Trên Modal (từ Mac): baseline và proposed song song, mỗi model một H100
+#   scripts/modal_train_vivit.sh                # = modal run --detach modal_train.py --backbone vivit --clips 4 --model baseline,proposed
+#   MODEL=both scripts/modal_train_vivit.sh     # nối tiếp trên 1 H100 như notebook (lâu gấp đôi, dễ quá 24h/container)
+```
+
+Work-dir là `runs/diving48_v8_vivit_clip4_both`, run name `baseline_vivit_base_v8_diving48` và
+`proposed_vivit_base_v8_diving48`. 32 frame × 4 clip khiến mỗi epoch lâu hơn VideoMAE-Base và TimeSformer nhiều lần.
+
 Tham số sau tên backbone được chuyển cho `train.py` và áp dụng cho **mọi** backbone (ví dụ
 `--num-workers 8`, `--precision bf16`). Không truyền `--batch-size` thì batch tự chọn riêng theo
 từng backbone; `--batch-size` cố định nên chỉ dùng khi chạy một backbone. Nếu chạy song song nhiều backbone ngay lần đầu, script khóa bước giải nén
@@ -246,6 +269,62 @@ Xem `python train.py --help` cho các tùy chọn. Mặc định fp16; GPU hỗ 
 `--precision bf16`, hoặc `--precision fp32`. Giảm `--num-workers 0` khi RAM hạn chế
 hoặc cần xem lỗi decode trực tiếp. Video lỗi sẽ dừng với tên file thay vì thay bằng
 frame đen như notebook.
+
+## Train trên Modal (H100)
+
+`modal_train.py` chạy đúng script ở trên trong container Modal với GPU H100 80GB. Dữ liệu, video đã giải
+nén, checkpoint và kết quả nằm trên Modal Volume `diving48`. Mỗi số clip chạy trên một H100 riêng, song song.
+
+```bash
+pip install modal
+modal setup            # server không có trình duyệt: mở link in ra trên máy khác để đăng nhập
+
+# Upload dữ liệu một lần (chỉ 4 file Diving48, ~10 GB)
+D=/home/hieutb/NVDat/Dataset
+for f in Diving48_rgb.tar.gz Diving48_V2_train.json Diving48_V2_test.json Diving48_vocab.json; do
+  modal volume put diving48 "$D/$f" /Dataset/
+done
+
+# TimeSformer proposed, 2/3/5 clip; --detach: vẫn chạy khi ngắt kết nối sau khi các job đã khởi động
+modal run --detach modal_train.py
+modal run --detach modal_train.py --clips 4 --model both          # baseline + proposed, 4 clip
+modal run --detach modal_train.py --backbone base --clips 2,4     # VideoMAE-Base
+modal run --detach modal_train.py --args "--num-workers 12 --precision bf16"
+# Dữ liệu từ Hugging Face thay vì upload (repo private: export HF_TOKEN=hf_... trước)
+modal run --detach modal_train.py --hf-repo user/diving48
+```
+
+Lần đầu, hàm `prepare` giải nén video vào volume (10–30 phút) trước khi bắt đầu train; giữ lệnh chạy
+(ví dụ trong tmux) tới khi in dòng "Train ...". Xem log trên dashboard Modal hoặc `modal app logs diving48-train`.
+Mỗi container tối đa 24 giờ; volume được commit sau mỗi checkpoint epoch, nên chạy lại đúng lệnh là train
+tiếp. Lấy kết quả về:
+
+```bash
+modal volume ls diving48 /runs
+modal volume get diving48 /runs/diving48_v8_timesformer_clip2_proposed/final_outputs ./modal_results/clip2
+```
+
+Chi phí tính theo giây GPU (xem bảng giá H100 trên modal.com/pricing). Chạy song song 3 số clip không tốn
+hơn chạy lần lượt, chỉ xong sớm hơn. Dừng: `modal app stop diving48-train`.
+
+Hết credit / quá 24h: tải checkpoint về server (chạy trên server, cần `pip install modal && modal token new`)
+rồi train tiếp bằng script server. Không tải `training_config.json`; đường dẫn best checkpoint được sửa tự động:
+
+```bash
+scripts/modal_pull.sh diving48_v8_vivit_clip4_baseline diving48_v8_vivit_clip4_proposed   # -> runs/..._clip4_both
+DATA_DIR=/home/hieutb/NVDat/Dataset GPU=0 scripts/train_vivit.sh                          # resume từ epoch đã tải
+```
+
+Nhiều tài khoản Modal (mỗi tài khoản một profile, volume `diving48` riêng):
+
+```bash
+scripts/modal_accounts.sh list                  # dấu • là tài khoản đang dùng
+scripts/modal_accounts.sh add acc3              # đăng nhập tài khoản mới qua trình duyệt
+scripts/modal_accounts.sh use acc3              # chuyển tài khoản
+scripts/modal_accounts.sh rename acc3 lab       # đổi tên profile
+scripts/modal_accounts.sh remove lab            # xoá khỏi máy (sao lưu ~/.modal.toml.bak)
+MODAL_PROFILE=lab modal run --detach modal_train.py ...   # dùng tài khoản khác cho một lệnh
+```
 
 ## 4. Resume và kết quả
 
@@ -293,7 +372,7 @@ frame lưu trong `model/training_config.json`.
 ```bash
 python -m unittest discover -s tests -v
 python -m compileall -q train.py prepare_data.py videomae_local tests
-bash -n scripts/train_clip2_proposed.sh scripts/train_timesformer_proposed.sh
+bash -n scripts/train_clip2_proposed.sh scripts/train_timesformer_proposed.sh scripts/train_vivit.sh
 ```
 
 Các test dữ liệu kiểm tra giải nén an toàn, split tất định, cache và phát hiện thiếu video.

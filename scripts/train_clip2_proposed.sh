@@ -2,6 +2,7 @@
 # Chạy tương đương các notebook Diving48_VideoMAE_{Small,Base,Large}_v8_clip2_OnlyProposed*.ipynb:
 # 16 frame/clip, effective batch 48. Mặc định 2 clip, chỉ model proposed.
 # Backbone timesformer (TimeSformer-Base, 8 frame/clip): xem scripts/train_timesformer_proposed.sh.
+# Backbone vivit (ViViT-Base, 32 frame/clip): xem scripts/train_vivit.sh.
 #
 #   scripts/train_clip2_proposed.sh <backbone...> [-- ] [tham số thêm cho train.py]
 #
@@ -31,11 +32,11 @@
 # Work-dir: $RUNS_DIR/diving48_v8_<backbone>_clip<NUM_CLIPS>_<MODEL>
 set -euo pipefail
 
-usage="Cách dùng: $0 <small|base|large|timesformer|all>... [tham số train.py...]"
+usage="Cách dùng: $0 <small|base|large|timesformer|vivit|all>... [tham số train.py...]"
 backbones=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    small|base|large|timesformer) backbones+=("$1"); shift ;;
+    small|base|large|timesformer|vivit) backbones+=("$1"); shift ;;
     all) backbones+=(base small large); shift ;;
     --) shift; break ;;
     *) break ;;
@@ -83,7 +84,7 @@ if [[ -z "${VIDEOS_DIR:-}" ]]; then
   VIDEOS_DIR="$shared/videos"
 fi
 
-echo "Cấu hình: ${backbones[*]} | $num_clips clip (16 frame VideoMAE, 8 frame TimeSformer) | model $model | GPU ${GPU:-0}"
+echo "Cấu hình: ${backbones[*]} | $num_clips clip (16 frame VideoMAE, 8 frame TimeSformer, 32 frame ViViT) | model $model | GPU ${GPU:-0}"
 results=()
 failed=0
 for backbone in "${backbones[@]}"; do

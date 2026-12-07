@@ -52,6 +52,13 @@ class TrainingTests(unittest.TestCase):
                                    num_hidden_layers=1, num_attention_heads=2, intermediate_size=16)
         return TimesformerModel(config)
 
+    @staticmethod
+    def vivit(*args, add_pooling_layer=True, **kwargs):
+        from transformers import VivitConfig, VivitModel
+        config = VivitConfig(image_size=16, num_frames=4, tubelet_size=[2, 8, 8], hidden_size=8,
+                             num_hidden_layers=1, num_attention_heads=2, intermediate_size=16)
+        return VivitModel(config, add_pooling_layer=add_pooling_layer)
+
     def test_both_models_train_predict_and_reload(self):
         with patch('videomae_local.models.VideoMAEModel.from_pretrained', side_effect=self.backbone):
             for name, cls in [('baseline', MeanPoolVideoMAEClassifier), ('proposed', EventLevelVideoUnderstandingModel)]:
@@ -158,8 +165,25 @@ class TrainingTests(unittest.TestCase):
             row = pd.read_csv(ts / 'final_outputs' / 'model_comparison.csv').to_dict('records')
             self.assertEqual([(r['model'], r['num_clips'], r['num_frames']) for r in row], [('proposed', 3, 8)])
 
+            # ViViT-Base notebook (32 frames/clip): baseline + proposed, ViViT processor, no pooler.
+            vv = root / 'vivit_clip4'
+            vv.mkdir()
+            vv_opts = SimpleNamespace(**{**vars(clip2_opts), 'work_dir': vv, 'backbone': 'vivit',
+                                         'num_clips': 4, 'model': 'both'})
+            vivit_processor = tr.VivitImageProcessor()
+            with patch('videomae_local.models.VivitModel.from_pretrained', side_effect=self.vivit) as load, \
+                 patch.object(tr.VivitImageProcessor, 'from_pretrained', return_value=vivit_processor):
+                tr.run(vv_opts, prepared)
+            self.assertEqual({c.kwargs.get('add_pooling_layer') for c in load.call_args_list}, {False})
+            config = json.loads((vv / 'training_config.json').read_text())
+            self.assertEqual((config['backbone'], config['num_frames']), ('google/vivit-b-16x2-kinetics400', 32))
+            for name in ('baseline', 'proposed'):
+                self.assertTrue((vv / 'checkpoints' / f'{name}_vivit_base_v8_diving48').is_dir())
+            saved = json.loads((vv / 'final_outputs' / 'proposed' / 'model' / 'preprocessor_config.json').read_text())
+            self.assertEqual(saved['image_processor_type'], 'VivitImageProcessor')
+
     def test_auto_batch_size_per_backbone(self):
-        self.assertEqual([tr.auto_batch_size(b, 40) for b in ('small', 'base', 'large', 'timesformer')], [8, 4, 2, 4])
+        self.assertEqual([tr.auto_batch_size(b, 40) for b in ('small', 'base', 'large', 'timesformer', 'vivit')], [8, 4, 2, 4, 2])
         self.assertEqual([tr.auto_batch_size(b, 16) for b in ('small', 'base', 'large')], [2, 1, 1])
         for backbone in tr.AUTO_BATCH:
             for gb in (8, 24, 80):

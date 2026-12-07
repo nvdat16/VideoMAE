@@ -4,7 +4,7 @@ import argparse
 from pathlib import Path
 from prepare_data import download_from_hf, prepare_dataset
 
-BACKBONE_CHOICES = ('small', 'base', 'large', 'timesformer')  # keys of videomae_local.training.BACKBONES
+BACKBONE_CHOICES = ('small', 'base', 'large', 'timesformer', 'vivit')  # keys of videomae_local.training.BACKBONES
 
 
 def parse_args():
@@ -15,8 +15,9 @@ def parse_args():
     p.add_argument('--prepare-only', action='store_true')
     p.add_argument('--backbone', choices=BACKBONE_CHOICES, default='small',
                    help='small=videomae-small-finetuned-kinetics, base=videomae-base, large=videomae-large, '
-                        'timesformer=facebook/timesformer-base-finetuned-k400 (8 frames/clip)')
-    p.add_argument('--num-clips', type=int, default=4, help='Clips per video (16 frames for VideoMAE, 8 for TimeSformer; clip2 notebooks: 2)')
+                        'timesformer=facebook/timesformer-base-finetuned-k400 (8 frames/clip), '
+                        'vivit=google/vivit-b-16x2-kinetics400 (32 frames/clip)')
+    p.add_argument('--num-clips', type=int, default=4, help='Clips per video (16 frames VideoMAE, 8 TimeSformer, 32 ViViT; clip2 notebooks: 2)')
     p.add_argument('--model', choices=['both', 'baseline', 'proposed'], default='both')
     p.add_argument('--seed', type=int, default=42)
     p.add_argument('--epochs', type=int, default=30)

@@ -1,4 +1,4 @@
-"""VideoMAE / TimeSformer architectures and temporal sampling ported from notebook v8."""
+"""VideoMAE / TimeSformer / ViViT architectures and temporal sampling ported from notebook v8."""
 import random
 from pathlib import Path
 import av
@@ -6,7 +6,7 @@ import numpy as np
 import torch
 from torch import nn
 from torch.utils.data import Dataset
-from transformers import TimesformerModel, VideoMAEModel
+from transformers import TimesformerModel, VideoMAEModel, VivitModel
 from transformers.modeling_outputs import ImageClassifierOutput
 from prepare_data import VIDEO_EXTS
 
@@ -15,7 +15,10 @@ def is_video_file(path):
 
 
 def load_backbone(backbone_name, family="videomae"):
-    """family: "videomae" (VideoMAEModel) or "timesformer" (TimesformerModel)."""
+    """family: "videomae" (VideoMAEModel), "timesformer" (TimesformerModel) or "vivit" (VivitModel)."""
+    if family == "vivit":
+        # Pooler is unused (clips are mean-pooled); dropping it avoids parameters without gradients.
+        return VivitModel.from_pretrained(backbone_name, add_pooling_layer=False)
     cls = TimesformerModel if family == "timesformer" else VideoMAEModel
     return cls.from_pretrained(backbone_name)
 
