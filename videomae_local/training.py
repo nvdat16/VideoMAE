@@ -179,6 +179,25 @@ def find_last_valid_checkpoint(output_dir):
     return None
 
 
+def relink_best_checkpoint(ckpt_dir, output_dir):
+    """best_model_checkpoint là đường dẫn tuyệt đối của máy đã lưu (trên Modal kèm ID volume của tài khoản đó).
+    Checkpoint chép sang máy / tài khoản khác: trỏ lại vào output_dir, nếu không Trainer không nạp được best
+    model lúc kết thúc và có thể xoá nhầm nó khi xoay vòng save_total_limit."""
+    state_path = os.path.join(ckpt_dir, "trainer_state.json")
+    with open(state_path, encoding="utf-8") as f:
+        state = json.load(f)
+    best = state.get("best_model_checkpoint")
+    if not best or os.path.isdir(best):
+        return
+    local = os.path.join(output_dir, os.path.basename(best.rstrip("/")))
+    if os.path.isdir(local):
+        print(f"best_model_checkpoint {best} -> {local}")
+        state["best_model_checkpoint"] = local
+        with open(state_path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2)
+        os.replace(state_path + ".tmp", state_path)
+
+
 def load_weights_from_checkpoint(model, ckpt_dir):
     st_path = os.path.join(ckpt_dir, "model.safetensors")
     if os.path.exists(st_path):
@@ -258,6 +277,7 @@ def train_model(model, run_name):
         resume_ckpt = find_last_valid_checkpoint(output_dir)
         if resume_ckpt:
             print(f"[{run_name}] Tìm thấy checkpoint, TIẾP TỤC train từ: {resume_ckpt}")
+            relink_best_checkpoint(resume_ckpt, output_dir)
         else:
             print(f"[{run_name}] Chưa có checkpoint, train từ đầu.")
         trainer.train(resume_from_checkpoint=resume_ckpt)

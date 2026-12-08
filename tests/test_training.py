@@ -229,9 +229,16 @@ class TrainingTests(unittest.TestCase):
             for group in state['param_groups']:
                 group['foreach'], group['fused'] = not bool(expected.get('foreach')), None
             torch.save(state, opt_path)
+            # ... trên máy / tài khoản Modal khác: best_model_checkpoint là đường dẫn của máy đó.
+            state_path = run_dir / 'checkpoint-2' / 'trainer_state.json'
+            trainer_state = json.loads(state_path.read_text())
+            trainer_state['best_model_checkpoint'] = '/__modal/volumes/vo-other/runs/x/checkpoint-2'
+            state_path.write_text(json.dumps(trainer_state))
             (run_dir / 'TRAINING_DONE.json').unlink()
             resumed, _ = tr.train_model(MeanPoolVideoMAEClassifier('tiny', 2), 'other_impl')
             self.assertEqual(resumed.state.global_step, 4)
+            self.assertEqual(json.loads(state_path.read_text())['best_model_checkpoint'], str(run_dir / 'checkpoint-2'))
+            self.assertTrue(Path(resumed.state.best_model_checkpoint).is_dir())
             for group in resumed.optimizer.param_groups:
                 self.assertEqual({k: group.get(k) for k in tr.OPTIMIZER_IMPL_KEYS}, expected)
 
