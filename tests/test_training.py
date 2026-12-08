@@ -208,6 +208,13 @@ class TrainingTests(unittest.TestCase):
             self.assertEqual(resumed.state.epoch, 2)
             done = json.loads((Path(self.tmp.name) / 'resume' / 'TRAINING_DONE.json').read_text())
             self.assertEqual(done['global_step'], 4)
+            # optimizer.pt của checkpoint mới nhất bị cắt cụt (tải dở): lùi về checkpoint trước.
+            run_dir = Path(self.tmp.name) / 'resume'
+            self.assertEqual(tr.find_last_valid_checkpoint(str(run_dir)), str(run_dir / 'checkpoint-4'))
+            opt = run_dir / 'checkpoint-4' / 'optimizer.pt'
+            opt.write_bytes(opt.read_bytes()[: opt.stat().st_size // 2])
+            self.assertEqual(tr.corrupt_checkpoint_files(str(run_dir / 'checkpoint-4')), ['optimizer.pt'])
+            self.assertEqual(tr.find_last_valid_checkpoint(str(run_dir)), str(run_dir / 'checkpoint-2'))
 
     def test_resume_checkpoint_from_other_optimizer_impl(self):
         # Checkpoint Modal (torch 2.6, AdamW foreach) resume trên GB10 (torch 2.9, AdamW fused) và ngược lại.

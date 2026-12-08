@@ -173,10 +173,44 @@ def find_last_valid_checkpoint(output_dir):
     for _, path in sorted(candidates, reverse=True):
         has_weights = any(os.path.exists(os.path.join(path, w)) for w in ("model.safetensors", "pytorch_model.bin"))
         has_state = all(os.path.exists(os.path.join(path, f)) for f in ("optimizer.pt", "scheduler.pt", "trainer_state.json", "rng_state.pth"))
-        if has_weights and has_state:
-            return path
-        print("Bỏ qua checkpoint chưa đầy đủ:", path)
+        if not (has_weights and has_state):
+            print("Bỏ qua checkpoint chưa đầy đủ:", path)
+            continue
+        broken = corrupt_checkpoint_files(path)
+        if broken:
+            print(f"Bỏ qua checkpoint hỏng {path}: {', '.join(broken)} (tải / ghi dở?). Lùi về checkpoint trước.")
+            continue
+        return path
     return None
+
+
+def corrupt_checkpoint_files(ckpt_dir):
+    """Tên các file của checkpoint bị cắt cụt / hỏng. File torch.save là zip: kiểm tra CRC từng phần (đọc hết file,
+    vài giây cho optimizer.pt 700 MB); safetensors: kích thước phải khớp header."""
+    import struct
+    import zipfile
+    broken = []
+    for name in sorted(os.listdir(ckpt_dir)):
+        path = os.path.join(ckpt_dir, name)
+        try:
+            if name.endswith((".pt", ".pth", ".bin")):
+                # torch.save (từ torch 1.6) luôn ghi zip; file cắt cụt mất central directory -> không còn là zip.
+                with zipfile.ZipFile(path) as z:
+                    if z.testzip() is not None:
+                        broken.append(name)
+            elif name.endswith(".safetensors"):
+                with open(path, "rb") as f:
+                    header_len = struct.unpack("<Q", f.read(8))[0]
+                    header = json.loads(f.read(header_len))
+                end = max((t["data_offsets"][1] for k, t in header.items() if k != "__metadata__"), default=0)
+                if os.path.getsize(path) != 8 + header_len + end:
+                    broken.append(name)
+            elif name == "trainer_state.json":
+                with open(path, encoding="utf-8") as f:
+                    json.load(f)
+        except Exception:
+            broken.append(name)
+    return broken
 
 
 def relink_best_checkpoint(ckpt_dir, output_dir):
